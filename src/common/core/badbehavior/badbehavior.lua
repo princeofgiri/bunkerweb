@@ -30,6 +30,10 @@ function badbehavior:initialize(ctx)
 end
 
 function badbehavior:log()
+	-- Check if bad behavior is activated
+	if self.variables["USE_BAD_BEHAVIOR"] ~= "yes" then
+		return self:ret(true, "bad behavior not activated")
+	end
 	-- Check if we are whitelisted
 	if is_whitelisted(self.ctx) then
 		return self:ret(true, "client is whitelisted")
@@ -44,10 +48,6 @@ function badbehavior:log()
 			var.is_whitelisted = "yes"
 		end
 		return self:ret(true, "client is whitelisted (ip lookup : " .. wl_info .. ")")
-	end
-	-- Check if bad behavior is activated
-	if self.variables["USE_BAD_BEHAVIOR"] ~= "yes" then
-		return self:ret(true, "bad behavior not activated")
 	end
 	-- Check if we have a bad status code
 	if not self.variables["BAD_BEHAVIOR_STATUS_CODES"]:match(tostring(ngx.status)) then

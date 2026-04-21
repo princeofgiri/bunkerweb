@@ -204,34 +204,76 @@ if [ ! -d "/tmp/bunkerweb/deps/src/ngx_brotli/deps" ] ; then
 fi
 do_and_check_cmd mv /tmp/bunkerweb/deps/src/brotli /tmp/bunkerweb/deps/src/ngx_brotli/deps/brotli
 
-# Compile dynamic modules
-echo "ℹ️ Compiling and installing dynamic modules"
-CONFARGS="$(nginx -V 2>&1 | sed -n -e 's/^.*arguments: //p')"
-CONFARGS="${CONFARGS/-Os -fomit-frame-pointer -g/-Os}"
-if [ "$OS" = "fedora" ] ; then
-	CONFARGS="$(echo -n "$CONFARGS" | sed "s/--with-ld-opt='.*'/--with-ld-opt='-lpcre2-8 -Wl'/" | sed "s/--with-cc-opt='.*'//" | sed "s/--without-engine//")"
-else
-	CONFARGS="$(echo -n "$CONFARGS" | sed "s/--with-ld-opt=-Wl/--with-ld-opt='-lpcre2-8 -Wl'/")"
-	CONFARGS="$(echo -n "$CONFARGS" | sed "s/--with-ld-opt='-Wl/--with-ld-opt='-lpcre2-8 -Wl/")"
-fi
+# Compile Nginx from source — full binary + dynamic modules
+echo "ℹ️ Compiling and installing optimized Nginx with BunkerWeb modules"
 
-# Set CFALGS
+# Get the configure args from the currently installed nginx (Alpine package).
+# We use these as a baseline so nginx keeps the same feature set (pcre2, ssl, etc.)
+CONFARGS="$(nginx -V 2>&1 | sed -n -e 's/^.*arguments: //p')"
+# Replace the original -Os -g optimisation with plain -Os (we set cc-opt ourselves)
+CONFARGS="${CONFARGS/-Os -fomit-frame-pointer -g/-Os}"
+
+# Strip --with-cc-opt and --with-ld-opt ENTIRELY from Alpine's CONFARGS.
+# Alpine GCC injects flags like -fstack-clash-protection, -fstack-protector-strong,
+# -Wformat, -Werror=format-security, etc. that break nginx's ./configure script
+# when passed as standalone options.  We supply clean replacements below.
+# Also strip all --add-*-module= (we add our own) and --without-engine (deprecated).
+CLEAN_CONFARGS=$(echo "$CONFARGS" \
+    | sed -E "s/--with-cc-opt='[^']*'//g" \
+    | sed -E 's/--with-cc-opt=[^ ]+//g' \
+    | sed -E "s/--with-ld-opt='[^']*'//g" \
+    | sed -E 's/--with-ld-opt=[^ ]+//g' \
+    | sed -E 's/--add-(dynamic-)?module=[^ ]+//g' \
+    | sed -E 's/--without-engine//g')
+
+# Keep the global CFLAGS minimal — only lower FORTIFY_SOURCE and suppress
+# warnings-as-errors that Alpine GCC enables by default on third-party modules.
 export CFLAGS="$CFLAGS -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=1"
 
 export CHANGE_DIR="/tmp/bunkerweb/deps/src/nginx"
 do_and_check_cmd mv auto/configure ./
-echo '#!/bin/bash' > "${CHANGE_DIR}/configure-fix.sh"
-echo "./configure $CONFARGS --add-dynamic-module=/tmp/bunkerweb/deps/src/headers-more-nginx-module --add-dynamic-module=/tmp/bunkerweb/deps/src/nginx_cookie_flag_module --add-dynamic-module=/tmp/bunkerweb/deps/src/lua-nginx-module --add-dynamic-module=/tmp/bunkerweb/deps/src/ngx_brotli --add-dynamic-module=/tmp/bunkerweb/deps/src/ngx_devel_kit --add-dynamic-module=/tmp/bunkerweb/deps/src/stream-lua-nginx-module" --add-dynamic-module=/tmp/bunkerweb/deps/src/modsecurity-nginx --add-dynamic-module=/tmp/bunkerweb/deps/src/lua-upstream-nginx-module >> "${CHANGE_DIR}/configure-fix.sh"
+
+# docs/man/nginx.8 is not present in source-only downloads and would cause
+# `make install` to fail.  Create a stub so the build system is satisfied.
+mkdir -p docs/man && touch docs/man/nginx.8
 
 do_and_check_cmd chmod +x "configure"
-do_and_check_cmd chmod +x "configure-fix.sh"
+
 export LUAJIT_LIB="/usr/share/bunkerweb/deps/lib -Wl,-rpath,/usr/share/bunkerweb/deps/lib"
 export LUAJIT_INC="/usr/share/bunkerweb/deps/include/luajit-2.1"
 export MODSECURITY_LIB="/usr/share/bunkerweb/deps/lib"
 export MODSECURITY_INC="/usr/share/bunkerweb/deps/include"
-do_and_check_cmd ./configure-fix.sh
-do_and_check_cmd make -j "$NTASK" modules
-do_and_check_cmd mkdir /usr/share/bunkerweb/modules
+
+# Run configure.
+# --with-cc-opt: our own safe optimisation + -Wno-error so third-party module
+#               warnings (missing-field-initializers, deprecated-declarations, …)
+#               don't abort the build.
+# --with-ld-opt: keep pcre2 + jemalloc linkage.
+# IMPORTANT: ngx_devel_kit MUST come before lua-nginx-module.
+./configure $CLEAN_CONFARGS \
+    --with-cc-opt='-O2 -fomit-frame-pointer -Wno-error' \
+    --with-ld-opt='-lpcre2-8 -ljemalloc' \
+    --add-dynamic-module=/tmp/bunkerweb/deps/src/ngx_devel_kit \
+    --add-dynamic-module=/tmp/bunkerweb/deps/src/headers-more-nginx-module \
+    --add-dynamic-module=/tmp/bunkerweb/deps/src/nginx_cookie_flag_module \
+    --add-dynamic-module=/tmp/bunkerweb/deps/src/lua-nginx-module \
+    --add-dynamic-module=/tmp/bunkerweb/deps/src/ngx_brotli \
+    --add-dynamic-module=/tmp/bunkerweb/deps/src/stream-lua-nginx-module \
+    --add-dynamic-module=/tmp/bunkerweb/deps/src/modsecurity-nginx \
+    --add-dynamic-module=/tmp/bunkerweb/deps/src/lua-upstream-nginx-module
+
+# Build the full binary + all modules.
+# We intentionally do NOT run `make install` because:
+#   1. docs/man/nginx.8 may still differ between Alpine pkg and source tree
+#   2. `make install` would overwrite /etc/nginx configs we don't own in this image
+# Instead we copy the artefacts we need manually.
+do_and_check_cmd make -j "$NTASK"
+
+# Install the newly compiled nginx binary (replacing the Alpine package binary)
+do_and_check_cmd cp objs/nginx /usr/sbin/nginx
+
+# Install dynamic modules
+do_and_check_cmd mkdir -p /usr/share/bunkerweb/modules
 do_and_check_cmd bash -c "mv ./objs/*.so /usr/share/bunkerweb/modules/"
 
 # Dependencies are installed

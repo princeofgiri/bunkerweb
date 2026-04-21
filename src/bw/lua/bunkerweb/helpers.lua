@@ -23,7 +23,7 @@ local get_variable = utils.get_variable
 
 local helpers = {}
 
-helpers.load_plugin = function(json)
+helpers.load_plugin = function(json, all_variables)
 	-- Open file
 	local file, err, nb = open(json, "r")
 	if not file then
@@ -45,6 +45,13 @@ helpers.load_plugin = function(json)
 	end
 	if #missing_fields > 0 then
 		return false, "missing field(s) " .. encode(missing_fields) .. " for JSON at " .. json
+	end
+	-- Skip loading if globally disabled via USE_{ID}=no
+	if all_variables then
+		local use_key = "USE_" .. plugin.id:upper()
+		if all_variables[use_key] == "no" then
+			return nil, "plugin " .. plugin.id .. " is globally disabled (" .. use_key .. "=no), skipping Lua load"
+		end
 	end
 	-- Try require
 	local plugin_lua, err = helpers.require_plugin(plugin.id)
@@ -324,16 +331,23 @@ helpers.fill_ctx = function(no_ref)
 		-- Fill ctx
 		ctx.bw = data
 	end
-	-- Always create new objects for current phases in case of cosockets
-	local use_redis, err = get_variable("USE_REDIS", false)
-	if not use_redis then
-		table.insert(errors, "can't get variable from datastore : " .. err)
+	-- Reuse objects if they already exist in ctx.bw (prevents redundant instantiation per phase)
+	if not ctx.bw.internalstore then
+		ctx.bw.internalstore = require "bunkerweb.datastore":new(subsystem == "http" and shared.internalstore or shared.internalstore_stream)
 	end
-	ctx.bw.internalstore =
-		require "bunkerweb.datastore":new(subsystem == "http" and shared.internalstore or shared.internalstore_stream)
-	ctx.bw.datastore = require "bunkerweb.datastore":new()
-	ctx.bw.clusterstore = require "bunkerweb.clusterstore":new()
-	ctx.bw.cachestore = require "bunkerweb.cachestore":new(use_redis == "yes", ctx)
+	if not ctx.bw.datastore then
+		ctx.bw.datastore = require "bunkerweb.datastore":new()
+	end
+	if not ctx.bw.clusterstore then
+		ctx.bw.clusterstore = require "bunkerweb.clusterstore":new()
+	end
+	if not ctx.bw.cachestore then
+		local use_redis, err = get_variable("USE_REDIS", false)
+		if not use_redis then
+			table.insert(errors, "can't get variable from datastore : " .. err)
+		end
+		ctx.bw.cachestore = require "bunkerweb.cachestore":new(use_redis == "yes", ctx)
+	end
 	return true, "ctx filled", errors, ctx
 end
 

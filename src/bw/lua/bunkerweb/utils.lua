@@ -46,15 +46,40 @@ local utils = {}
 
 math.randomseed(os.time())
 
+-- Module-level variables cache (Opsi A performance optimization)
+-- Populated on first use, lives for the entire worker lifecycle.
+-- Automatically invalidated on nginx reload since the module is re-required.
+-- Explicit invalidation available via utils.invalidate_variables_cache().
+local _vars_cache = nil
+
+-- Cache for ip_is_global ipmatcher
+local _ip_is_global_matcher = nil
+
+local function get_cached_variables()
+	if _vars_cache then
+		return _vars_cache, nil
+	end
+	local variables, err = internalstore:get("variables", true)
+	if not variables then
+		return nil, "can't access variables from internalstore : " .. err
+	end
+	_vars_cache = variables
+	return _vars_cache, nil
+end
+
+utils.invalidate_variables_cache = function()
+	_vars_cache = nil
+end
+
 utils.get_variable = function(variable, site_search, ctx)
 	-- Default site search to true
 	if site_search == nil then
 		site_search = true
 	end
-	-- Get global value
-	local variables, err = internalstore:get("variables", true)
+	-- Get variables from module-level cache (avoids repeated LRU lookups)
+	local variables, err = get_cached_variables()
 	if not variables then
-		return nil, "can't access variables from internalstore : " .. err
+		return nil, err
 	end
 	local value = variables["global"][variable]
 	-- Site search case
@@ -73,8 +98,8 @@ utils.get_variable = function(variable, site_search, ctx)
 end
 
 utils.has_variable = function(variable, value)
-	-- Get global variable
-	local variables, err = internalstore:get("variables", true)
+	-- Get variables from module-level cache
+	local variables, err = get_cached_variables()
 	if not variables then
 		return nil, "can't access variables " .. variable .. " from internalstore : " .. err
 	end
@@ -96,8 +121,8 @@ utils.has_variable = function(variable, value)
 end
 
 utils.has_not_variable = function(variable, value)
-	-- Get global variable
-	local variables, err = internalstore:get("variables", true)
+	-- Get variables from module-level cache
+	local variables, err = get_cached_variables()
 	if not variables then
 		return nil, "can't access variables " .. variable .. " from internalstore : " .. err
 	end
@@ -119,9 +144,9 @@ utils.has_not_variable = function(variable, value)
 end
 
 utils.get_multiple_variables = function(vars)
-	local variables, err = internalstore:get("variables", true)
+	local variables, err = get_cached_variables()
 	if not variables then
-		return nil, "can't access variables " .. vars .. " from internalstore : " .. err
+		return nil, err
 	end
 	local result = {}
 	-- Loop on scoped vars
@@ -162,6 +187,14 @@ utils.is_ipv6 = function(ip)
 end
 
 utils.ip_is_global = function(ip)
+	if _ip_is_global_matcher then
+		local matched, err = _ip_is_global_matcher:match(ip)
+		if err then
+			return nil, "can't check ip : " .. err
+		end
+		return not matched, "success"
+	end
+
 	-- Reserved, non public IPs
 	local reserved_ips = {
 		"0.0.0.0/8",
@@ -200,8 +233,9 @@ utils.ip_is_global = function(ip)
 	if not ipm then
 		return nil, "can't instantiate ipmatcher : " .. err
 	end
+	_ip_is_global_matcher = ipm
 	-- Match
-	local matched, err = ipm:match(ip)
+	local matched, err = _ip_is_global_matcher:match(ip)
 	if err then
 		return nil, "can't check ip : " .. err
 	end
@@ -824,6 +858,34 @@ utils.save_session = function(ctx)
 end
 
 utils.is_banned = function(ip, server_name)
+	-- ┌─────────────────────────────────────────────────────────────┐
+	-- │  Fast path: check short-lived shared-memory cache first.    │
+	-- │  This avoids a Redis round-trip for every request.          │
+	-- │  Cache TTL = 5s. Banned IPs still get served their ban.     │
+	-- └─────────────────────────────────────────────────────────────┘
+	local BAN_CACHE_TTL = 5   -- seconds; set to 1 for near-realtime ban propagation
+	local ban_cache_key = "ban_cache_ip_" .. ip
+	if server_name then
+		ban_cache_key = "ban_cache_svc_" .. server_name .. "_ip_" .. ip
+	end
+
+	local cached, cache_err = datastore:get(ban_cache_key)
+	if cached then
+		if cached == "not_banned" then
+			return false, "not banned", nil, nil
+		end
+		-- Decode cached ban data
+		local ok_dec, ban_data = pcall(decode, cached)
+		if ok_dec and type(ban_data) == "table" then
+			return true, ban_data.reason or cached, ban_data.ttl or 0, ban_data.reason_data
+		end
+		return true, cached, 0, nil
+	elseif cache_err and cache_err ~= "not found" then
+		-- Log but continue — don't let cache errors block the check
+		logger:log(WARN, "ban_cache get error for " .. ip .. ": " .. tostring(cache_err))
+	end
+
+	-- ── Slow path: check datastore then Redis ──────────────────────
 	-- Get Redis config once
 	local use_redis, err = utils.get_variable("USE_REDIS", false)
 	if not use_redis then
@@ -929,27 +991,44 @@ utils.is_banned = function(ip, server_name)
 	end
 
 	-- Check for service-specific ban first if server_name is provided
+	local banned, reason, ttl, reason_data
 	if server_name then
 		local service_key = "bans_service_" .. server_name .. "_ip_" .. ip
-		local banned, reason, ttl, reason_data = check_ban(service_key)
+		banned, reason, ttl, reason_data = check_ban(service_key)
 		if banned or banned == nil then
 			if clusterstore then
 				clusterstore:close()
+			end
+			-- Write positive ban result to short-lived cache
+			if banned then
+				local cache_val = encode({ reason = reason, ttl = ttl, reason_data = reason_data })
+				datastore:set_with_retries(ban_cache_key, cache_val, BAN_CACHE_TTL)
 			end
 			return banned, reason, ttl, reason_data
 		end
 	end
 
 	-- Always check for global ban regardless of scope
-	local banned, reason, ttl, reason_data = check_ban("bans_ip_" .. ip)
+	banned, reason, ttl, reason_data = check_ban("bans_ip_" .. ip)
 
 	-- Close Redis connection if opened
 	if clusterstore then
 		clusterstore:close()
 	end
 
+	-- Write result to short-lived shared-memory cache.
+	-- "not_banned" is written with a very short TTL so newly-banned IPs are
+	-- blocked within BAN_CACHE_TTL seconds across all workers.
+	if banned then
+		local cache_val = encode({ reason = reason, ttl = ttl, reason_data = reason_data })
+		datastore:set_with_retries(ban_cache_key, cache_val, BAN_CACHE_TTL)
+	else
+		datastore:set_with_retries(ban_cache_key, "not_banned", BAN_CACHE_TTL)
+	end
+
 	return banned, reason, ttl, reason_data
 end
+
 
 utils.add_ban = function(ip, reason, ttl, service, country, ban_scope, reason_data)
 	-- Validate IP address

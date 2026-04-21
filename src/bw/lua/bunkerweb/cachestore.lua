@@ -59,6 +59,14 @@ function cachestore:initialize(use_redis, ctx, pool)
 end
 
 function cachestore:get(key)
+	local phase = ngx.get_phase()
+	if phase == "log" then
+		local value, err = cache:peek(key)
+		if err then
+			return false, err
+		end
+		return true, value
+	end
 	-- luacheck: ignore 432
 	local callback = function(key, cs)
 		-- Connect to redis
