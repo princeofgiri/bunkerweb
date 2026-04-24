@@ -651,6 +651,9 @@ utils.is_banned = function(ip)
 		if ok then
 			result = ban_data["reason"]
 		end
+		if result == "CLEAN" then
+			return false, "not banned"
+		end
 		local ttl
 		ok, ttl = datastore:ttl("bans_ip_" .. ip)
 		if not ok then
@@ -711,6 +714,15 @@ utils.is_banned = function(ip)
 		return true, data[1], data[2]
 	end
 	clusterstore:close()
+	-- Cache clean IP for 5 seconds
+	local clean_data = encode({
+		reason = "CLEAN",
+		date = os.time(),
+	})
+	ok, err = datastore:set("bans_ip_" .. ip, clean_data, 5)
+	if not ok then
+		logger:log(ERR, "can't cache clean IP status to datastore : " .. err)
+	end
 	return false, "not banned"
 end
 

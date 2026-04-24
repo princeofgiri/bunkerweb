@@ -269,10 +269,12 @@ api.global.GET["^/bans$"] = function(self)
 			if not ok then
 				ban_data = { reason = result, date = -1 }
 			end
-			table.insert(
-				data,
-				{ ip = k:sub(9, #k), reason = ban_data["reason"], date = ban_data["date"], exp = math.floor(ttl) }
-			)
+			if ban_data["reason"] ~= "CLEAN" then
+				table.insert(
+					data,
+					{ ip = k:sub(9, #k), reason = ban_data["reason"], date = ban_data["date"], exp = math.floor(ttl) }
+				)
+			end
 		end
 	end
 	return self:response(HTTP_OK, "success", data)
