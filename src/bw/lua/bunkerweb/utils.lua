@@ -150,47 +150,52 @@ utils.is_ipv6 = function(ip)
 	return parse_ipv6(ip)
 end
 
+local ip_global_matcher = nil
+
 utils.ip_is_global = function(ip)
-	-- Reserved, non public IPs
-	local reserved_ips = {
-		"0.0.0.0/8",
-		"10.0.0.0/8",
-		"100.64.0.0/10",
-		"127.0.0.0/8",
-		"169.254.0.0/16",
-		"172.16.0.0/12",
-		"192.0.0.0/24",
-		"192.88.99.0/24",
-		"192.168.0.0/16",
-		"198.18.0.0/15",
-		"198.51.100.0/24",
-		"203.0.113.0/24",
-		"224.0.0.0/4",
-		"233.252.0.0/24",
-		"240.0.0.0/4",
-		"255.255.255.255/32",
-		"::/128",
-		"::1/128",
-		"::ffff:0:0/96",
-		"::ffff:0:0:0/96",
-		"64:ff9b::/96",
-		"64:ff9b:1::/48",
-		"100::/64",
-		"2001:0000::/32",
-		"2001:20::/28",
-		"2001:db8::/32",
-		"2002::/16",
-		"fc00::/7",
-		"fe80::/10",
-		"ff00::/8",
-	}
-	-- Instantiate ipmatcher
-	local ipm, err = ipmatcher_new(reserved_ips)
-	if not ipm then
-		return nil, "can't instantiate ipmatcher : " .. err
+	-- Check if matcher is already instantiated
+	if not ip_global_matcher then
+		-- Reserved, non public IPs
+		local reserved_ips = {
+			"0.0.0.0/8",
+			"10.0.0.0/8",
+			"100.64.0.0/10",
+			"127.0.0.0/8",
+			"169.254.0.0/16",
+			"172.16.0.0/12",
+			"192.0.0.0/24",
+			"192.88.99.0/24",
+			"192.168.0.0/16",
+			"198.18.0.0/15",
+			"198.51.100.0/24",
+			"203.0.113.0/24",
+			"224.0.0.0/4",
+			"233.252.0.0/24",
+			"240.0.0.0/4",
+			"255.255.255.255/32",
+			"::/128",
+			"::1/128",
+			"::ffff:0:0/96",
+			"::ffff:0:0:0/96",
+			"64:ff9b::/96",
+			"64:ff9b:1::/48",
+			"100::/64",
+			"2001:0000::/32",
+			"2001:20::/28",
+			"2001:db8::/32",
+			"2002::/16",
+			"fc00::/7",
+			"fe80::/10",
+			"ff00::/8",
+		}
+		local err
+		ip_global_matcher, err = ipmatcher_new(reserved_ips)
+		if not ip_global_matcher then
+			return nil, "can't instantiate ipmatcher : " .. err
+		end
 	end
 	-- Match
-	local matched, err = ipm:match(ip)
+	local matched, err = ip_global_matcher:match(ip)
 	if err then
 		return nil, "can't check ip : " .. err
 	end

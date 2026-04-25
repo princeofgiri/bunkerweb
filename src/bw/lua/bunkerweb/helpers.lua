@@ -175,40 +175,55 @@ helpers.fill_ctx = function(no_ref)
 	local ctx = ngx.ctx
 	-- Check if ctx is already filled
 	if not ctx.bw then
-		-- Instantiate bw table
+		-- Instantiate bw table with lazy loading metatable
 		local data = {}
 		if request then
-			-- Common vars
 			data.kind = "http"
 			if subsystem == "stream" then
 				data.kind = "stream"
 			end
-			data.remote_addr = var.remote_addr
-			data.server_name = var.server_name
-			data.time_local = var.time_local
-			if data.kind == "http" then
-				data.uri = var.uri
-				data.request_uri = var.request_uri
-				data.request_method = var.request_method
-				data.http_user_agent = var.http_user_agent
-				data.http_host = var.http_host
-				data.http_content_type = var.http_content_type
-				data.http_content_length = var.http_content_length
-				data.http_origin = var.http_origin
-				data.http_version = req.http_version()
-				data.start_time = req.start_time()
-				data.scheme = var.scheme
-			end
-			-- IP data : global
-			local ip_global, err = ip_is_global(data.remote_addr)
-			if ip_global == nil then
-				table.insert(errors, "can't check if IP is global : " .. err)
-			else
-				data.ip_is_global = ip_global
-			end
-			-- IP data : v4 / v6
-			data.ip_is_ipv4 = is_ipv4(data.remote_addr)
-			data.ip_is_ipv6 = is_ipv6(data.remote_addr)
+			-- Lazy loading metatable
+			local mt = {
+				__index = function(t, k)
+					local val
+					if
+						k == "remote_addr"
+						or k == "server_name"
+						or k == "time_local"
+						or k == "uri"
+						or k == "request_uri"
+						or k == "request_method"
+						or k == "http_user_agent"
+						or k == "http_host"
+						or k == "http_content_type"
+						or k == "http_content_length"
+						or k == "http_origin"
+						or k == "scheme"
+					then
+						val = var[k]
+					elseif k == "http_version" then
+						val = req.http_version()
+					elseif k == "start_time" then
+						val = req.start_time()
+					elseif k == "ip_is_global" then
+						local res, err = ip_is_global(t.remote_addr)
+						if res == nil then
+							table.insert(errors, "can't check if IP is global : " .. err)
+						end
+						val = res
+					elseif k == "ip_is_ipv4" then
+						val = is_ipv4(t.remote_addr)
+					elseif k == "ip_is_ipv6" then
+						val = is_ipv6(t.remote_addr)
+					end
+
+					if val ~= nil then
+						rawset(t, k, val)
+					end
+					return val
+				end,
+			}
+			setmetatable(data, mt)
 		end
 		-- Fill ctx
 		ctx.bw = data
