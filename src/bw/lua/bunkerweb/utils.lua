@@ -641,9 +641,13 @@ utils.save_session = function(ctx)
 	end
 end
 
-utils.is_banned = function(ip)
-	-- Check on local datastore
-	local result, err = datastore:get("bans_ip_" .. ip)
+utils.is_banned = function(ip, ctx)
+	-- Check on local datastore (worker LRU first for performance)
+	local result, err = datastore:get("bans_ip_" .. ip, true)
+	if not result or err == "not found" then
+		-- Fallback to SHM
+		result, err = datastore:get("bans_ip_" .. ip)
+	end
 	if not result and err ~= "not found" then
 		return nil, "datastore:get() error : " .. result
 	elseif result and err ~= "not found" then
@@ -669,7 +673,12 @@ utils.is_banned = function(ip)
 		return false, "not banned"
 	end
 	-- Connect
-	local clusterstore = require "bunkerweb.clusterstore":new()
+	local clusterstore
+	if ctx and ctx.bw and ctx.bw.clusterstore then
+		clusterstore = ctx.bw.clusterstore
+	else
+		clusterstore = require "bunkerweb.clusterstore":new()
+	end
 	local ok, err = clusterstore:connect(true)
 	if not ok then
 		return nil, "can't connect to redis server : " .. err

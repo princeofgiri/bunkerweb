@@ -16,83 +16,107 @@ local INFO = ngx.INFO
 local tonumber = tonumber
 local tostring = tostring
 
+local cached_variables = nil
+local cached_options = nil
+local last_update = 0
+
 function clusterstore:initialize(pool)
-	-- Get variables
-	local variables = {
-		["USE_REDIS"] = "",
-		["REDIS_HOST"] = "",
-		["REDIS_PORT"] = "",
-		["REDIS_DATABASE"] = "",
-		["REDIS_SSL"] = "",
-		["REDIS_SSL_VERIFY"] = "",
-		["REDIS_TIMEOUT"] = "",
-		["REDIS_KEEPALIVE_IDLE"] = "",
-		["REDIS_KEEPALIVE_POOL"] = "",
-		["REDIS_USERNAME"] = "",
-		["REDIS_PASSWORD"] = "",
-		["REDIS_SENTINEL_HOSTS"] = "",
-		["REDIS_SENTINEL_USERNAME"] = "",
-		["REDIS_SENTINEL_PASSWORD"] = "",
-		["REDIS_SENTINEL_MASTER"] = "",
-	}
-	-- Set them for later use
-	self.variables = {}
-	for k, _ in pairs(variables) do
-		local value, err = get_variable(k, false)
-		if value == nil then
-			logger:log(ERR, err)
+	local now = ngx.now()
+	if not cached_variables or now - last_update > 10 then
+		-- Get variables
+		local variables = {
+			["USE_REDIS"] = "",
+			["REDIS_HOST"] = "",
+			["REDIS_PORT"] = "",
+			["REDIS_DATABASE"] = "",
+			["REDIS_SSL"] = "",
+			["REDIS_SSL_VERIFY"] = "",
+			["REDIS_TIMEOUT"] = "",
+			["REDIS_KEEPALIVE_IDLE"] = "",
+			["REDIS_KEEPALIVE_POOL"] = "",
+			["REDIS_USERNAME"] = "",
+			["REDIS_PASSWORD"] = "",
+			["REDIS_SENTINEL_HOSTS"] = "",
+			["REDIS_SENTINEL_USERNAME"] = "",
+			["REDIS_SENTINEL_PASSWORD"] = "",
+			["REDIS_SENTINEL_MASTER"] = "",
+		}
+		-- Set them for later use
+		cached_variables = {}
+		for k, _ in pairs(variables) do
+			local value, err = get_variable(k, false)
+			if value == nil then
+				logger:log(ERR, err)
+			end
+			cached_variables[k] = value
 		end
-		self.variables[k] = value
+
+		-- Compute options
+		local options = {
+			connect_timeout = tonumber(cached_variables["REDIS_TIMEOUT"]),
+			read_timeout = tonumber(cached_variables["REDIS_TIMEOUT"]),
+			send_timeout = tonumber(cached_variables["REDIS_TIMEOUT"]),
+			keepalive_timeout = tonumber(cached_variables["REDIS_KEEPALIVE_IDLE"]),
+			keepalive_poolsize = tonumber(cached_variables["REDIS_KEEPALIVE_POOL"]),
+			connection_options = {
+				ssl = cached_variables["REDIS_SSL"] == "yes",
+				ssl_verify = cached_variables["REDIS_SSL_VERIFY"] == "yes",
+			},
+			host = cached_variables["REDIS_HOST"],
+			port = tonumber(cached_variables["REDIS_PORT"]),
+			db = tonumber(cached_variables["REDIS_DATABASE"]),
+			username = cached_variables["REDIS_USERNAME"],
+			password = cached_variables["REDIS_PASSWORD"],
+			sentinel_username = cached_variables["REDIS_SENTINEL_USERNAME"],
+			sentinel_password = cached_variables["REDIS_SENTINEL_PASSWORD"],
+			master_name = cached_variables["REDIS_SENTINEL_MASTER"],
+			role = "master",
+			sentinels = {},
+		}
+		if cached_variables["REDIS_SENTINEL_HOSTS"] ~= "" then
+			for sentinel_host in cached_variables["REDIS_SENTINEL_HOSTS"]:gmatch("%S+") do
+				local shost, sport = sentinel_host:match("([^:]+):?(%d*)")
+				if sport == "" then
+					sport = 26379
+				else
+					sport = tonumber(sport)
+				end
+				local data = { host = shost, port = sport }
+				if options.sentinel_username ~= "" then
+					data.username = options.sentinel_username
+				end
+				if options.sentinel_password ~= "" then
+					data.password = options.sentinel_password
+				end
+				table.insert(options.sentinels, data)
+			end
+		end
+		cached_options = options
+		last_update = now
 	end
+
+	self.variables = cached_variables
+	self.options = cached_options
+
 	-- Don't go further if redis is not used
 	if self.variables["USE_REDIS"] ~= "yes" then
 		return
 	end
-	-- Compute options
-	local options = {
-		connect_timeout = tonumber(self.variables["REDIS_TIMEOUT"]),
-		read_timeout = tonumber(self.variables["REDIS_TIMEOUT"]),
-		send_timeout = tonumber(self.variables["REDIS_TIMEOUT"]),
-		keepalive_timeout = tonumber(self.variables["REDIS_KEEPALIVE_IDLE"]),
-		keepalive_poolsize = tonumber(self.variables["REDIS_KEEPALIVE_POOL"]),
-		connection_options = {
-			ssl = self.variables["REDIS_SSL"] == "yes",
-			ssl_verify = self.variables["REDIS_SSL_VERIFY"] == "yes",
-		},
-		host = self.variables["REDIS_HOST"],
-		port = tonumber(self.variables["REDIS_PORT"]),
-		db = tonumber(self.variables["REDIS_DATABASE"]),
-		username = self.variables["REDIS_USERNAME"],
-		password = self.variables["REDIS_PASSWORD"],
-		sentinel_username = self.variables["REDIS_SENTINEL_USERNAME"],
-		sentinel_password = self.variables["REDIS_SENTINEL_PASSWORD"],
-		master_name = self.variables["REDIS_SENTINEL_MASTER"],
-		role = "master",
-		sentinels = {},
-	}
+
 	self.pool = pool == nil or pool
 	if self.pool then
-		options.connection_options.pool_size = tonumber(self.variables["REDIS_KEEPALIVE_POOL"])
-	end
-	if self.variables["REDIS_SENTINEL_HOSTS"] ~= "" then
-		for sentinel_host in self.variables["REDIS_SENTINEL_HOSTS"]:gmatch("%S+") do
-			local shost, sport = sentinel_host:match("([^:]+):?(%d*)")
-			if sport == "" then
-				sport = 26379
-			else
-				sport = tonumber(sport)
-			end
-			local data = { host = shost, port = sport }
-			if options.sentinel_username ~= "" then
-				data.username = options.sentinel_username
-			end
-			if options.sentinel_password ~= "" then
-				data.password = options.sentinel_password
-			end
-			table.insert(options.sentinels, data)
+		-- Create a copy of options to modify pool_size if needed
+		self.options = {}
+		for k, v in pairs(cached_options) do
+			self.options[k] = v
 		end
+		self.options.connection_options = {}
+		for k, v in pairs(cached_options.connection_options) do
+			self.options.connection_options[k] = v
+		end
+		self.options.connection_options.pool_size = tonumber(self.variables["REDIS_KEEPALIVE_POOL"])
 	end
-	self.options = options
+
 	-- Instantiate object
 	if is_cosocket_available() then
 		local redis_connector, err = rc.new(self.options)

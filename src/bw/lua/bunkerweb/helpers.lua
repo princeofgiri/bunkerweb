@@ -207,20 +207,26 @@ helpers.fill_ctx = function(no_ref)
 				data.ip_is_global = ip_global
 			end
 			-- IP data : v4 / v6
-			data.ip_is_ipv4 = is_ipv4(data.ip)
-			data.ip_is_ipv6 = is_ipv6(data.ip)
+			data.ip_is_ipv4 = is_ipv4(data.remote_addr)
+			data.ip_is_ipv6 = is_ipv6(data.remote_addr)
 		end
 		-- Fill ctx
 		ctx.bw = data
 	end
-	-- Always create new objects for current phases in case of cosockets
-	local use_redis, err = get_variable("USE_REDIS", false)
-	if not use_redis then
-		table.insert(errors, "can't get variable from datastore : " .. err)
+	-- Always create new objects for current phases in case of cosockets if not already present
+	if not ctx.bw.datastore then
+		ctx.bw.datastore = require "bunkerweb.datastore":new()
 	end
-	ctx.bw.datastore = require "bunkerweb.datastore":new()
-	ctx.bw.clusterstore = require "bunkerweb.clusterstore":new()
-	ctx.bw.cachestore = require "bunkerweb.cachestore":new(use_redis == "yes", ctx)
+	if not ctx.bw.clusterstore then
+		ctx.bw.clusterstore = require "bunkerweb.clusterstore":new()
+	end
+	if not ctx.bw.cachestore then
+		local use_redis, err = get_variable("USE_REDIS", false)
+		if not use_redis then
+			table.insert(errors, "can't get variable from datastore : " .. err)
+		end
+		ctx.bw.cachestore = require "bunkerweb.cachestore":new(use_redis == "yes", ctx)
+	end
 	return true, "ctx filled", errors, ctx
 end
 
