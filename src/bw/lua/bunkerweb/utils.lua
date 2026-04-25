@@ -35,7 +35,14 @@ local utils = {}
 
 math.randomseed(os.time())
 
+local cached_use_redis = nil
+local last_redis_check = 0
+
 utils.get_variable = function(variable, site_search, ctx)
+	local now = ngx.now()
+	if variable == "USE_REDIS" and cached_use_redis and now - last_redis_check < 5 then
+		return cached_use_redis
+	end
 	-- Default site search to true
 	if site_search == nil then
 		site_search = true
@@ -46,6 +53,10 @@ utils.get_variable = function(variable, site_search, ctx)
 		return nil, "can't access variables from datastore : " .. err
 	end
 	local value = variables["global"][variable]
+	if variable == "USE_REDIS" then
+		cached_use_redis = value
+		last_redis_check = now
+	end
 	-- Site search case
 	if site_search and variables["global"]["MULTISITE"] == "yes" then
 		local server_name
@@ -661,6 +672,8 @@ utils.is_banned = function(ip, ctx)
 			result = ban_data["reason"]
 		end
 		if result == "CLEAN" then
+			-- Update worker LRU to avoid SHM next time (1s TTL)
+			datastore:set("bans_ip_" .. ip, result, 1, true)
 			return false, "not banned"
 		end
 		local ttl

@@ -131,7 +131,15 @@ end
 function clusterstore:connect(readonly)
 	-- Check if connector is created
 	if not self.redis_connector then
-		return false, "connector is not instantiated"
+		if self.options and is_cosocket_available() then
+			local redis_connector, err = rc.new(self.options)
+			self.redis_connector = redis_connector
+			if self.redis_connector == nil then
+				return false, "can't instantiate redis object : " .. err
+			end
+		else
+			return false, "connector is not instantiated"
+		end
 	end
 	-- Disconnect if needed
 	if self.redis_client then
