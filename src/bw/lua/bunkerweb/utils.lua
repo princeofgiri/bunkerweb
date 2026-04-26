@@ -72,6 +72,22 @@ utils.get_variable = function(variable, site_search, ctx)
 	return value, "success"
 end
 
+local cached_plugins_order = nil
+local last_order_check = 0
+
+utils.get_plugins_order = function()
+	local now = ngx.now()
+	if cached_plugins_order and now - last_order_check < 5 then
+		return cached_plugins_order
+	end
+	local order, err = datastore:get("plugins_order", true)
+	if order then
+		cached_plugins_order = order
+		last_order_check = now
+	end
+	return order, err
+end
+
 utils.has_variable = function(variable, value)
 	-- Get global variable
 	local variables, err = datastore:get("variables", true)
@@ -660,6 +676,9 @@ end
 utils.is_banned = function(ip, ctx)
 	-- Check on local datastore (worker LRU first for performance)
 	local result, err = datastore:get("bans_ip_" .. ip, true)
+	if result == "CLEAN" then
+		return false, "not banned"
+	end
 	if not result or err == "not found" then
 		-- Fallback to SHM
 		result, err = datastore:get("bans_ip_" .. ip)
@@ -667,14 +686,14 @@ utils.is_banned = function(ip, ctx)
 	if not result and err ~= "not found" then
 		return nil, "datastore:get() error : " .. result
 	elseif result and err ~= "not found" then
-		local ok, ban_data = pcall(decode, result)
-		if ok then
-			result = ban_data["reason"]
-		end
 		if result == "CLEAN" then
 			-- Update worker LRU to avoid SHM next time (1s TTL)
 			datastore:set("bans_ip_" .. ip, result, 1, true)
 			return false, "not banned"
+		end
+		local ok, ban_data = pcall(decode, result)
+		if ok then
+			result = ban_data["reason"]
 		end
 		local ttl
 		ok, ttl = datastore:ttl("bans_ip_" .. ip)
