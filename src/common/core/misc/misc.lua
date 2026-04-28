@@ -13,6 +13,14 @@ local regex_match = utils.regex_match
 function misc:initialize(ctx)
 	-- Call parent initialize
 	plugin.initialize(self, "misc", ctx)
+	
+	-- Precompute allowed methods table to avoid gmatch allocation on every request
+	self.allowed_methods_cache = {}
+	if self.variables["ALLOWED_METHODS"] then
+		for allowed_method in self.variables["ALLOWED_METHODS"]:gmatch("[^|]+") do
+			self.allowed_methods_cache[allowed_method] = true
+		end
+	end
 end
 
 function misc:access()
@@ -31,19 +39,14 @@ function misc:access()
 			"https://" .. self.ctx.bw.http_host .. self.ctx.bw.request_uri
 		)
 	end
-	-- Check if method is valid
+	-- Check if method is allowed (using precomputed O(1) table lookup instead of regex/gmatch)
 	local method = self.ctx.bw.request_method
-	if not method or not regex_match(method, "^[A-Z]+$") then
-		return self:ret(true, "method is not valid", HTTP_BAD_REQUEST)
+	if not method or not self.allowed_methods_cache[method] then
+		self:set_metric("counters", "failed_method", 1)
+		return self:ret(true, "method " .. tostring(method) .. " is not allowed or invalid", HTTP_NOT_ALLOWED)
 	end
-	-- Check if method is allowed
-	for allowed_method in self.variables["ALLOWED_METHODS"]:gmatch("[^|]+") do
-		if method == allowed_method then
-			return self:ret(true, "method " .. method .. " is allowed")
-		end
-	end
-	self:set_metric("counters", "failed_method", 1)
-	return self:ret(true, "method " .. method .. " is not allowed", HTTP_NOT_ALLOWED)
+	
+	return self:ret(true, "method " .. method .. " is allowed")
 end
 
 function misc:header()

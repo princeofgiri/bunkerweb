@@ -37,16 +37,35 @@ function plugin:initialize(id, ctx)
 	-- Store common objects
 	self.logger = logger:new(self.id)
 	local use_redis, err = get_variable("USE_REDIS", false)
-	if not use_redis then
+	if not use_redis and err ~= "success" then
 		self.logger:log(ERR, err)
 	end
 	self.use_redis = use_redis == "yes"
 	if self.is_request then
 		self.ctx = ctx or ngx.ctx
-		self.datastore = get_ctx_obj("datastore", self.ctx) or datastore:new()
-		self.cachestore = get_ctx_obj("cachestore", self.ctx) or cachestore:new(use_redis == "yes", self.ctx)
-		self.clusterstore = get_ctx_obj("clusterstore", self.ctx) or clusterstore:new()
-		self.cachestore_local = get_ctx_obj("cachestore_local", self.ctx) or cachestore:new(false, self.ctx)
+		self.datastore = get_ctx_obj("datastore", self.ctx)
+		if not self.datastore then
+			self.datastore = datastore:new()
+			if self.ctx.bw then self.ctx.bw.datastore = self.datastore end
+		end
+		
+		self.cachestore = get_ctx_obj("cachestore", self.ctx)
+		if not self.cachestore then
+			self.cachestore = cachestore:new(use_redis == "yes", self.ctx)
+			if self.ctx.bw then self.ctx.bw.cachestore = self.cachestore end
+		end
+
+		self.clusterstore = get_ctx_obj("clusterstore", self.ctx)
+		if not self.clusterstore then
+			self.clusterstore = clusterstore:new()
+			if self.ctx.bw then self.ctx.bw.clusterstore = self.clusterstore end
+		end
+
+		self.cachestore_local = get_ctx_obj("cachestore_local", self.ctx)
+		if not self.cachestore_local then
+			self.cachestore_local = cachestore:new(false, self.ctx)
+			if self.ctx.bw then self.ctx.bw.cachestore_local = self.cachestore_local end
+		end
 	else
 		self.datastore = datastore:new()
 		self.cachestore = cachestore:new(use_redis == "yes")
@@ -65,14 +84,14 @@ function plugin:initialize(id, ctx)
 	local value
 	for k, v in pairs(metadata.settings) do
 		value, err = get_variable(k, v.context == "multisite" and self.is_request)
-		if value == nil then
+		if value == nil and err ~= "success" then
 			self.logger:log(ERR, "can't get " .. k .. " variable : " .. err)
 		end
 		self.variables[k] = value
 	end
 	-- Is loading
 	local is_loading, err = get_variable("IS_LOADING", false)
-	if is_loading == nil then
+	if is_loading == nil and err ~= "success" then
 		self.logger:log(ERR, "can't get IS_LOADING variable : " .. err)
 	end
 	self.is_loading = is_loading == "yes"

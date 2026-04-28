@@ -15,14 +15,18 @@ local stash_ref = bwctx.stash_ref
 local subsystem = ngx.config.subsystem
 local var = ngx.var
 local req = ngx.req
+local shared = ngx.shared
 local ip_is_global = utils.ip_is_global
 local is_ipv4 = utils.is_ipv4
 local is_ipv6 = utils.is_ipv6
 local get_variable = utils.get_variable
+local cdatastore = require "bunkerweb.datastore"
+local datastore = cdatastore:new()
+local internalstore = cdatastore:new(subsystem == "http" and shared.internalstore or shared.internalstore_stream)
 
 local helpers = {}
 
-helpers.load_plugin = function(json)
+helpers.load_plugin = function(json, all_variables)
 	-- Open file
 	local file, err, nb = open(json, "r")
 	if not file then
@@ -45,6 +49,15 @@ helpers.load_plugin = function(json)
 	if #missing_fields > 0 then
 		return false, "missing field(s) " .. encode(missing_fields) .. " for JSON at " .. json
 	end
+	
+	-- Selective Lua Loading Optimization
+	if all_variables and plugin.id then
+		local use_var = "USE_" .. plugin.id:upper()
+		if all_variables[use_var] == "no" then
+			return nil, "plugin " .. plugin.id .. " is globally disabled (" .. use_var .. "=no), skipping Lua load"
+		end
+	end
+
 	-- Try require
 	local plugin_lua, err = helpers.require_plugin(plugin.id)
 	if plugin_lua == false then
@@ -110,11 +123,19 @@ helpers.order_plugins = function(plugins)
 	return true, result_orders
 end
 
+local loaded_plugins = {}
+
 helpers.require_plugin = function(id)
+	-- FAST PATH: worker-level module cache
+	if loaded_plugins[id] ~= nil then
+		return loaded_plugins[id], "require() call successful (cached)"
+	end
+
 	-- Require call
 	local ok, plugin_lua = pcall(require, id .. "/" .. id)
 	if not ok then
 		if plugin_lua:match("not found") then
+			loaded_plugins[id] = nil
 			return nil, "plugin " .. id .. " doesn't have LUA code"
 		end
 		return false, "require error for plugin " .. id .. " : " .. plugin_lua
@@ -123,16 +144,31 @@ helpers.require_plugin = function(id)
 	if plugin_lua.new == nil then
 		return false, "missing new() method for plugin " .. id
 	end
+	-- Store in cache
+	loaded_plugins[id] = plugin_lua
 	-- Return plugin
 	return plugin_lua, "require() call successful for plugin " .. id
 end
 
 helpers.new_plugin = function(plugin_lua, ctx)
+	-- Context-level object cache
+	if ctx and ctx.bw then
+		ctx.bw.plugins = ctx.bw.plugins or {}
+		if ctx.bw.plugins[plugin_lua.name] then
+			return true, ctx.bw.plugins[plugin_lua.name]
+		end
+	end
+
 	-- Require call
 	local ok, plugin_obj = pcall(plugin_lua.new, plugin_lua, ctx)
 	if not ok then
 		return false, "new error for plugin " .. plugin_lua.name .. " : " .. plugin_obj
 	end
+	
+	if ctx and ctx.bw then
+		ctx.bw.plugins[plugin_lua.name] = plugin_obj
+	end
+
 	return true, plugin_obj
 end
 
@@ -150,99 +186,84 @@ helpers.call_plugin = function(plugin, method)
 		return false, plugin:get_id() .. ":" .. method .. "() returned nil value"
 	end
 	-- Check values
-	local missing_values = {}
-	local required_values = { "ret", "msg" }
-	for _, value in ipairs(required_values) do
-		if ret[value] == nil then
-			table.insert(missing_values, value)
-		end
+	if type(ret) ~= "table" then
+		return false, "return value must be a table"
 	end
-	if #missing_values > 0 then
-		return false, "missing required return value(s) : " .. encode(missing_values)
+	if ret.ret == nil then
+		return false, "missing required return value : ret"
+	end
+	if ret.msg == nil then
+		return false, "missing required return value : msg"
 	end
 	-- Return
 	return true, ret
 end
 
 helpers.fill_ctx = function(no_ref)
-	-- Return errors as table
-	local errors = {}
 	-- Try to load saved ctx
 	local request = get_request()
 	if no_ref ~= true and request then
 		apply_ref()
 	end
 	local ctx = ngx.ctx
-	-- Check if ctx is already filled
+
+	-- Instantiate bw table if missing
 	if not ctx.bw then
-		-- Instantiate bw table with lazy loading metatable
 		local data = {}
 		if request then
-			data.kind = "http"
-			if subsystem == "stream" then
-				data.kind = "stream"
-			end
-			-- Lazy loading metatable
-			local mt = {
-				__index = function(t, k)
-					local val
-					if
-						k == "remote_addr"
-						or k == "server_name"
-						or k == "time_local"
-						or k == "uri"
-						or k == "request_uri"
-						or k == "request_method"
-						or k == "http_user_agent"
-						or k == "http_host"
-						or k == "http_content_type"
-						or k == "http_content_length"
-						or k == "http_origin"
-						or k == "scheme"
-					then
-						val = var[k]
-					elseif k == "http_version" then
-						val = req.http_version()
-					elseif k == "start_time" then
-						val = req.start_time()
-					elseif k == "ip_is_global" then
-						local res, err = ip_is_global(t.remote_addr)
-						if res == nil then
-							table.insert(errors, "can't check if IP is global : " .. err)
+			-- Common vars
+			data.kind = subsystem
+			data.remote_addr = var.remote_addr
+			data.server_name = var.server_name or "_"
+			data.time_local = var.time_local
+			if subsystem == "http" then
+				local mt = {
+					__index = function(t, k)
+						if k == "uri" then local v = var.uri; t[k] = v; return v end
+						if k == "request_id" then local v = var.request_id; t[k] = v; return v end
+						if k == "request_uri" then local v = var.request_uri; t[k] = v; return v end
+						if k == "request_method" then local v = var.request_method; t[k] = v; return v end
+						if k == "http_user_agent" then local v = var.http_user_agent; t[k] = v; return v end
+						if k == "http_host" then local v = var.http_host; t[k] = v; return v end
+						if k == "http_content_type" then local v = var.http_content_type; t[k] = v; return v end
+						if k == "http_content_length" then local v = var.http_content_length; t[k] = v; return v end
+						if k == "http_origin" then local v = var.http_origin; t[k] = v; return v end
+						if k == "http_version" then local v = req.http_version(); t[k] = v; return v end
+						if k == "start_time" then local v = req.start_time(); t[k] = v; return v end
+						if k == "scheme" then local v = var.scheme; t[k] = v; return v end
+						
+						-- Lazy load IP data
+						if k == "ip_is_global" then
+							local ip_global = ip_is_global(t.remote_addr)
+							local v = ip_global == nil and false or ip_global
+							t[k] = v
+							return v
 						end
-						val = res
-					elseif k == "ip_is_ipv4" then
-						val = is_ipv4(t.remote_addr)
-					elseif k == "ip_is_ipv6" then
-						val = is_ipv6(t.remote_addr)
+						if k == "ip_is_ipv4" then
+							local v = is_ipv4(t.remote_addr)
+							t[k] = v
+							return v
+						end
+						if k == "ip_is_ipv6" then
+							local v = is_ipv6(t.remote_addr)
+							t[k] = v
+							return v
+						end
+						
+						return nil
 					end
-
-					if val ~= nil then
-						rawset(t, k, val)
-					end
-					return val
-				end,
-			}
-			setmetatable(data, mt)
+				}
+				setmetatable(data, mt)
+			end
 		end
+		-- Lazy stores (pre-instantiated at module level)
+		data.internalstore = internalstore
+		data.datastore = datastore
 		-- Fill ctx
 		ctx.bw = data
 	end
-	-- Always create new objects for current phases in case of cosockets if not already present
-	if not ctx.bw.datastore then
-		ctx.bw.datastore = require "bunkerweb.datastore":new()
-	end
-	if not ctx.bw.clusterstore then
-		ctx.bw.clusterstore = require "bunkerweb.clusterstore":new()
-	end
-	if not ctx.bw.cachestore then
-		local use_redis, err = get_variable("USE_REDIS", false)
-		if not use_redis then
-			table.insert(errors, "can't get variable from datastore : " .. err)
-		end
-		ctx.bw.cachestore = require "bunkerweb.cachestore":new(use_redis == "yes", ctx)
-	end
-	return true, "ctx filled", errors, ctx
+
+	return true, "ctx filled", {}, ctx
 end
 
 helpers.save_ctx = function(ctx)

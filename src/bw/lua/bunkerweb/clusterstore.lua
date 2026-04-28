@@ -43,10 +43,13 @@ function clusterstore:initialize(pool)
 		}
 		-- Set them for later use
 		cached_variables = {}
-		for k, _ in pairs(variables) do
+		for k, default_val in pairs(variables) do
 			local value, err = get_variable(k, false)
 			if value == nil then
-				logger:log(ERR, err)
+				if err and err ~= "success" then
+					logger:log(ERR, err)
+				end
+				value = default_val
 			end
 			cached_variables[k] = value
 		end
@@ -117,15 +120,7 @@ function clusterstore:initialize(pool)
 		self.options.connection_options.pool_size = tonumber(self.variables["REDIS_KEEPALIVE_POOL"])
 	end
 
-	-- Instantiate object
-	if is_cosocket_available() then
-		local redis_connector, err = rc.new(self.options)
-		self.redis_connector = redis_connector
-		if self.redis_connector == nil then
-			logger:log(ERR, "can't instantiate redis object : " .. err)
-			return
-		end
-	end
+	-- Instantiation of redis connector is deferred to connect() method.
 end
 
 function clusterstore:connect(readonly)
