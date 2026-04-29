@@ -33,11 +33,20 @@ function datastore:get(key, worker)
 			return nil, "lru is not instantiated"
 		end
 		value, err = lru:get(key)
-		return value, err or "not found"
+		if value ~= nil then
+			return value, nil
+		end
+		-- Fallback to SHM and populate LRU
+		value, err = self.dict:get(key)
+		if value ~= nil then
+			lru:set(key, value)
+			return value, nil
+		end
+		return nil, err or "not found"
 	end
 	value, err = self.dict:get(key)
-	if not value and not err then
-		err = "not found"
+	if value == nil then
+		err = err or "not found"
 	end
 	return value, err
 end

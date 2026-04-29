@@ -133,7 +133,7 @@
     },
     "REDIS_KEEPALIVE_POOL": {
       "context": "global",
-      "default": "10",
+      "default": "1000",
       "help": "Max number of redis connection(s) kept in the pool.",
       "id": "redis-keepalive-pool",
       "label": "Redis keepalive pool",

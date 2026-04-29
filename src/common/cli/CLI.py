@@ -101,11 +101,11 @@ class CLI(ApiCaller):
                         self.__logger.error(f"REDIS_TIMEOUT is not a valid timeout: {redis_timeout}, defaulting to 1000 ms")
                         redis_timeout = 1000.0
 
-                redis_keepalive_pool = self.__get_variable("REDIS_KEEPALIVE_POOL", "10")
+                redis_keepalive_pool = self.__get_variable("REDIS_KEEPALIVE_POOL", "1000")
                 assert isinstance(redis_keepalive_pool, str), "REDIS_KEEPALIVE_POOL is not a string"
                 if not redis_keepalive_pool.isdigit():
-                    self.__logger.error(f"REDIS_KEEPALIVE_POOL is not a valid number of connections: {redis_keepalive_pool}, defaulting to 10")
-                    redis_keepalive_pool = "10"
+                    self.__logger.error(f"REDIS_KEEPALIVE_POOL is not a valid number of connections: {redis_keepalive_pool}, defaulting to 1000")
+                    redis_keepalive_pool = "1000"
                 redis_keepalive_pool = int(redis_keepalive_pool)
 
                 redis_ssl = self.__get_variable("REDIS_SSL", "no") == "yes"

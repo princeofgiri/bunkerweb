@@ -192,23 +192,61 @@ do_and_check_cmd make PREFIX=/usr/share/bunkerweb/deps LUA_LIB_DIR=/usr/share/bu
 export CHANGE_DIR="/tmp/bunkerweb/deps/misc"
 do_and_check_cmd bash -c "mv ngx_http_modsecurity_access.c /tmp/bunkerweb/deps/src/modsecurity-nginx/src/"
 
-# Compile dynamic modules
-echo "ℹ️ Compiling and installing dynamic modules"
-CONFARGS="$(nginx -V 2>&1 | sed -n -e 's/^.*arguments: //p')"
-CONFARGS="${CONFARGS/-Os -fomit-frame-pointer -g/-Os}"
-CONFARGS="$(echo -n "$CONFARGS" | sed "s/--with-ld-opt=-Wl/--with-ld-opt='-lpcre -Wl'/")"
-CONFARGS="$(echo -n "$CONFARGS" | sed "s/--with-ld-opt='-Wl/--with-ld-opt='-lpcre -Wl/")"
-if [ "$OS" = "fedora" ] ; then
-	CONFARGS="$(echo -n "$CONFARGS" | sed "s/--with-ld-opt='.*'/--with-ld-opt=-lpcre/" | sed "s/--with-cc-opt='.*'//")"
-fi
+# Compile Nginx from source with optimizations
+echo "ℹ️ Compiling and installing Nginx with optimizations"
 
-# Set CFALGS
-export CFLAGS="$CFLAGS -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=1"
+# Set optimization flags
+export CFLAGS="-O3 -fstack-protector-strong -flto -Wformat -Werror=format-security -fPIC"
+export LDFLAGS="-Wl,-z,relro -Wl,-z,now -Wl,-as-needed -flto"
+
+CONFARGS="--prefix=/etc/nginx \
+--sbin-path=/usr/sbin/nginx \
+--modules-path=/usr/lib/nginx/modules \
+--conf-path=/etc/nginx/nginx.conf \
+--error-log-path=/var/log/nginx/error.log \
+--http-log-path=/var/log/nginx/access.log \
+--pid-path=/var/run/nginx.pid \
+--lock-path=/var/run/nginx.lock \
+--http-client-body-temp-path=/var/cache/nginx/client_temp \
+--http-proxy-temp-path=/var/cache/nginx/proxy_temp \
+--http-fastcgi-temp-path=/var/cache/nginx/fastcgi_temp \
+--http-uwsgi-temp-path=/var/cache/nginx/uwsgi_temp \
+--http-scgi-temp-path=/var/cache/nginx/scgi_temp \
+--user=nginx \
+--group=nginx \
+--with-pcre-jit \
+--with-http_ssl_module \
+--with-http_realip_module \
+--with-http_sub_module \
+--with-http_gunzip_module \
+--with-http_gzip_static_module \
+--with-http_random_index_module \
+--with-http_secure_link_module \
+--with-http_stub_status_module \
+--with-http_auth_request_module \
+--with-threads \
+--with-stream \
+--with-stream_ssl_module \
+--with-stream_ssl_preread_module \
+--with-stream_realip_module \
+--with-http_slice_module \
+--with-compat \
+--with-file-aio \
+--with-http_v2_module"
 
 export CHANGE_DIR="/tmp/bunkerweb/deps/src/nginx"
 do_and_check_cmd mv auto/configure ./
 echo '#!/bin/bash' > "/tmp/bunkerweb/deps/src/nginx/configure-fix.sh"
-echo "./configure $CONFARGS --add-dynamic-module=/tmp/bunkerweb/deps/src/headers-more-nginx-module --add-dynamic-module=/tmp/bunkerweb/deps/src/nginx_cookie_flag_module --add-dynamic-module=/tmp/bunkerweb/deps/src/lua-nginx-module --add-dynamic-module=/tmp/bunkerweb/deps/src/ngx_brotli --add-dynamic-module=/tmp/bunkerweb/deps/src/ngx_devel_kit --add-dynamic-module=/tmp/bunkerweb/deps/src/stream-lua-nginx-module" --add-dynamic-module=/tmp/bunkerweb/deps/src/modsecurity-nginx >> "/tmp/bunkerweb/deps/src/nginx/configure-fix.sh"
+echo "./configure $CONFARGS \
+--with-cc-opt=\"$CFLAGS\" \
+--with-ld-opt=\"$LDFLAGS\" \
+--add-dynamic-module=/tmp/bunkerweb/deps/src/headers-more-nginx-module \
+--add-dynamic-module=/tmp/bunkerweb/deps/src/nginx_cookie_flag_module \
+--add-dynamic-module=/tmp/bunkerweb/deps/src/lua-nginx-module \
+--add-dynamic-module=/tmp/bunkerweb/deps/src/ngx_brotli \
+--add-dynamic-module=/tmp/bunkerweb/deps/src/ngx_devel_kit \
+--add-dynamic-module=/tmp/bunkerweb/deps/src/stream-lua-nginx-module \
+--add-dynamic-module=/tmp/bunkerweb/deps/src/modsecurity-nginx" >> "/tmp/bunkerweb/deps/src/nginx/configure-fix.sh"
 
 do_and_check_cmd chmod +x "configure-fix.sh"
 export LUAJIT_LIB="/usr/share/bunkerweb/deps/lib -Wl,-rpath,/usr/share/bunkerweb/deps/lib"
@@ -216,9 +254,13 @@ export LUAJIT_INC="/usr/share/bunkerweb/deps/include/luajit-2.1"
 export MODSECURITY_LIB="/usr/share/bunkerweb/deps/lib"
 export MODSECURITY_INC="/usr/share/bunkerweb/deps/include"
 do_and_check_cmd ./configure-fix.sh
-do_and_check_cmd make -j "$NTASK" modules
-do_and_check_cmd mkdir /usr/share/bunkerweb/modules
+do_and_check_cmd make -j "$NTASK"
+do_and_check_cmd make install
+do_and_check_cmd mkdir -p /usr/share/bunkerweb/modules
 do_and_check_cmd bash -c "mv ./objs/*.so /usr/share/bunkerweb/modules/"
+do_and_check_cmd mkdir -p /usr/share/bunkerweb/deps/bin
+do_and_check_cmd cp /usr/sbin/nginx /usr/share/bunkerweb/deps/bin/nginx
+
 
 # Dependencies are installed
 echo "ℹ️ Dependencies for BunkerWeb successfully compiled and installed !"

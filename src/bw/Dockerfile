@@ -55,6 +55,7 @@ WORKDIR /usr/share/bunkerweb
 # Install runtime dependencies, pypi packages, move bwcli, create data folders and set permissions
 RUN apk add --no-cache openssl pcre bash python3 yajl geoip libxml2 libgd curl && \
 	cp helpers/bwcli /usr/bin/ && \
+	cp deps/bin/nginx /usr/sbin/nginx && \
 	mkdir -p /etc/bunkerweb /var/tmp/bunkerweb /var/run/bunkerweb /var/log/bunkerweb /var/www/html && \
 	mkdir -p /data/cache && ln -s /data/cache /var/cache/bunkerweb && \
 	for dir in $(echo "pro configs plugins") ; do mkdir -p "/data/${dir}" && ln -s "/data/${dir}" "/etc/bunkerweb/${dir}" ; done && \

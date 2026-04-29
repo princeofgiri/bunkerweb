@@ -16,16 +16,40 @@ local ERR = ngx.ERR
 local INFO = ngx.INFO
 local WARN = ngx.WARN
 local null = ngx.null
-local re_match = ngx.re.match
 local subsystem = ngx.config.subsystem
+local encode = cjson.encode
+local decode = cjson.decode
+local internalstore = cdatastore:new(subsystem == "http" and ngx.shared.internalstore or ngx.shared.internalstore_stream)
+local INFO = ngx.INFO
+local WARN = ngx.WARN
+local null = ngx.null
+local re_match = ngx.re.match
 local get_phase = ngx.get_phase
 local kill = ngx.thread.kill
 local ipmatcher_new = ipmatcher.new
 local parse_ipv4 = ipmatcher.parse_ipv4
 local parse_ipv6 = ipmatcher.parse_ipv6
-local open = io.open
 local encode = cjson.encode
 local decode = cjson.decode
+
+-- Module-level variables cache (1.6.9-tuning performance optimization)
+local _vars_cache = nil
+local _is_multisite = false
+
+local function get_cached_variables()
+	if _vars_cache then
+		return _vars_cache, nil
+	end
+	local variables, err = internalstore:get("variables", true)
+	if not variables then
+		return nil, "can't access variables from internalstore : " .. err
+	end
+	_vars_cache = variables
+	_is_multisite = variables["global"]["MULTISITE"] == "yes"
+	return _vars_cache, nil
+end
+
+local open = io.open
 local char = string.char
 local random = math.random
 local session_start = session.start
@@ -33,32 +57,27 @@ local tonumber = tonumber
 
 local utils = {}
 
+local _clean_ip_cache = {}
+local _clean_ip_cache_ttl = 5
+
 math.randomseed(os.time())
 
 local cached_use_redis = nil
 local last_redis_check = 0
 
 utils.get_variable = function(variable, site_search, ctx)
-	local now = ngx.now()
-	if variable == "USE_REDIS" and cached_use_redis and now - last_redis_check < 5 then
-		return cached_use_redis
-	end
 	-- Default site search to true
 	if site_search == nil then
 		site_search = true
 	end
-	-- Get global value
-	local variables, err = datastore:get("variables", true)
+	-- Get variables from module-level cache
+	local variables, err = get_cached_variables()
 	if not variables then
-		return nil, "can't access variables from datastore : " .. err
+		return nil, err
 	end
 	local value = variables["global"][variable]
-	if variable == "USE_REDIS" then
-		cached_use_redis = value
-		last_redis_check = now
-	end
 	-- Site search case
-	if site_search and variables["global"]["MULTISITE"] == "yes" then
+	if site_search and _is_multisite then
 		local server_name
 		if ctx and ctx.bw then
 			server_name = ctx.bw.server_name
@@ -75,24 +94,57 @@ end
 local cached_plugins_order = nil
 local last_order_check = 0
 
-utils.get_plugins_order = function()
+local server_orders_cache = {}
+
+utils.get_plugins_order = function(ctx)
 	local now = ngx.now()
-	if cached_plugins_order and now - last_order_check < 5 then
-		return cached_plugins_order
+	if not cached_plugins_order or now - last_order_check > 5 then
+		local order, err = internalstore:get("plugins_order", true)
+		if order then
+			cached_plugins_order = order
+			last_order_check = now
+			server_orders_cache = {} -- invalidate cache
+		else
+			return nil, err
+		end
 	end
-	local order, err = datastore:get("plugins_order", true)
-	if order then
-		cached_plugins_order = order
-		last_order_check = now
+
+	-- Identify server name for caching
+	local server_name = "_"
+	if ctx and ctx.bw and ctx.bw.server_name then
+		server_name = ctx.bw.server_name
 	end
-	return order, err
+	
+	-- If we have it cached for this server, return immediately
+	if server_orders_cache[server_name] then
+		return server_orders_cache[server_name]
+	end
+
+	-- Build site-specific order
+	local site_order = {}
+	for phase, plugins in pairs(cached_plugins_order) do
+		site_order[phase] = {}
+		for _, plugin_id in ipairs(plugins) do
+			local use_var = "USE_" .. string.upper(plugin_id)
+			-- Call get_variable directly; it will fetch from _vars_cache
+			local use_val = utils.get_variable(use_var, true, ctx)
+			-- If variable doesn't exist (e.g. misc), use_val will be nil. We default to loaded.
+			if use_val == nil or use_val == "yes" then
+				table.insert(site_order[phase], plugin_id)
+			end
+		end
+	end
+
+	-- Cache for this worker
+	server_orders_cache[server_name] = site_order
+	return site_order
 end
 
 utils.has_variable = function(variable, value)
-	-- Get global variable
-	local variables, err = datastore:get("variables", true)
+	-- Get variables from module-level cache
+	local variables, err = get_cached_variables()
 	if not variables then
-		return nil, "can't access variables " .. variable .. " from datastore : " .. err
+		return nil, "can't access variables " .. variable .. " from internalstore : " .. err
 	end
 	-- Multisite case
 	local multisite = variables["global"]["MULTISITE"] == "yes"
@@ -112,10 +164,10 @@ utils.has_variable = function(variable, value)
 end
 
 utils.has_not_variable = function(variable, value)
-	-- Get global variable
-	local variables, err = datastore:get("variables", true)
+	-- Get variables from module-level cache
+	local variables, err = get_cached_variables()
 	if not variables then
-		return nil, "can't access variables " .. variable .. " from datastore : " .. err
+		return nil, "can't access variables " .. variable .. " from internalstore : " .. err
 	end
 	-- Multisite case
 	local multisite = variables["global"]["MULTISITE"] == "yes"
@@ -135,9 +187,9 @@ utils.has_not_variable = function(variable, value)
 end
 
 utils.get_multiple_variables = function(vars)
-	local variables, err = datastore:get("variables", true)
+	local variables, err = get_cached_variables()
 	if not variables then
-		return nil, "can't access variables " .. vars .. " from datastore : " .. err
+		return nil, "can't access variables " .. vars .. " from internalstore : " .. err
 	end
 	local result = {}
 	-- Loop on scoped vars
@@ -674,26 +726,51 @@ utils.save_session = function(ctx)
 end
 
 utils.is_banned = function(ip, ctx)
-	-- Check on local datastore (worker LRU first for performance)
-	local result, err = datastore:get("bans_ip_" .. ip, true)
-	if result == "CLEAN" then
+	-- FASTEST PATH: module-level pure Lua table cache
+	local now = ngx.now()
+	local cached_clean_until = _clean_ip_cache[ip]
+	if cached_clean_until and cached_clean_until > now then
 		return false, "not banned"
+	elseif cached_clean_until then
+		_clean_ip_cache[ip] = nil -- cleanup expired
 	end
-	if not result or err == "not found" then
-		-- Fallback to SHM
-		result, err = datastore:get("bans_ip_" .. ip)
-	end
-	if not result and err ~= "not found" then
-		return nil, "datastore:get() error : " .. result
-	elseif result and err ~= "not found" then
+
+	-- FAST PATH: worker-level LRU lookup (resty.lrucache in datastore.lua)
+	local result, err = datastore:get("bans_ip_" .. ip, true)
+	if result then
 		if result == "CLEAN" then
-			-- Update worker LRU to avoid SHM next time (1s TTL)
-			datastore:set("bans_ip_" .. ip, result, 1, true)
+			_clean_ip_cache[ip] = now + _clean_ip_cache_ttl
 			return false, "not banned"
 		end
 		local ok, ban_data = pcall(decode, result)
 		if ok then
 			result = ban_data["reason"]
+		end
+		if result == "CLEAN" then
+			return false, "not banned"
+		end
+		local ttl
+		ok, ttl = datastore:ttl("bans_ip_" .. ip)
+		if not ok then
+			return true, result, -1
+		end
+		return true, result, ttl
+	end
+
+	-- Check SHM (datastore)
+	result, err = datastore:get("bans_ip_" .. ip)
+	if result and err ~= "not found" then
+		-- Populate worker-level LRU for 5s (same as Redis re-check)
+		datastore:set("bans_ip_" .. ip, result, 5, true)
+		if result == "CLEAN" then
+			return false, "not banned"
+		end
+		local ok, ban_data = pcall(decode, result)
+		if ok then
+			result = ban_data["reason"]
+		end
+		if result == "CLEAN" then
+			return false, "not banned"
 		end
 		local ttl
 		ok, ttl = datastore:ttl("bans_ip_" .. ip)
@@ -705,8 +782,12 @@ utils.is_banned = function(ip, ctx)
 	-- Redis case
 	local use_redis, err = utils.get_variable("USE_REDIS", false)
 	if not use_redis then
-		return nil, "can't get USE_REDIS variable : " .. err
-	elseif use_redis ~= "yes" then
+		use_redis = "no"
+	end
+	if use_redis ~= "yes" then
+		-- Cache clean IP in worker LRU and module-level table to bypass SHM/Redis checks entirely next time
+		datastore:set("bans_ip_" .. ip, "CLEAN", 5, true)
+		_clean_ip_cache[ip] = ngx.now() + _clean_ip_cache_ttl
 		return false, "not banned"
 	end
 	-- Connect
@@ -715,6 +796,9 @@ utils.is_banned = function(ip, ctx)
 		clusterstore = ctx.bw.clusterstore
 	else
 		clusterstore = require "bunkerweb.clusterstore":new()
+		if ctx and ctx.bw then
+			ctx.bw.clusterstore = clusterstore
+		end
 	end
 	local ok, err = clusterstore:connect(true)
 	if not ok then
@@ -757,20 +841,24 @@ utils.is_banned = function(ip, ctx)
 		if ok then
 			data[1] = ban_data["reason"]
 		end
-		return true, data[1], data[2]
+		local ttl = data[2]
+		if ttl < 0 then
+			ttl = 0
+		end
+		return true, data[1], ttl
 	end
 	clusterstore:close()
-	-- Cache clean IP for 5 seconds
-	local clean_data = encode({
-		reason = "CLEAN",
-		date = os.time(),
-	})
-	ok, err = datastore:set("bans_ip_" .. ip, clean_data, 5)
+	-- Cache clean IP in SHM
+	ok, err = datastore:set("bans_ip_" .. ip, "CLEAN", 5)
 	if not ok then
 		logger:log(ERR, "can't cache clean IP status to datastore : " .. err)
 	end
+	-- Cache clean IP in worker LRU and module-level table
+	datastore:set("bans_ip_" .. ip, "CLEAN", 5, true)
+	_clean_ip_cache[ip] = ngx.now() + _clean_ip_cache_ttl
 	return false, "not banned"
 end
+
 
 utils.add_ban = function(ip, reason, ttl)
 	-- Set on local datastore
@@ -785,8 +873,9 @@ utils.add_ban = function(ip, reason, ttl)
 	-- Set on redis
 	local use_redis, err = utils.get_variable("USE_REDIS", false)
 	if not use_redis then
-		return nil, "can't get USE_REDIS variable : " .. err
-	elseif use_redis ~= "yes" then
+		use_redis = "no"
+	end
+	if use_redis ~= "yes" then
 		return true, "success"
 	end
 	-- Connect
@@ -809,13 +898,10 @@ utils.new_cachestore = function(ctx, pool)
 	-- Check if redis is used
 	local use_redis, err = utils.get_variable("USE_REDIS", false)
 	if not use_redis then
-		logger:log(ERR, "can't get USE_REDIS variable : " .. err)
-		use_redis = false
-	else
-		use_redis = use_redis == "yes"
+		use_redis = "no"
 	end
 	-- Instantiate
-	return require "bunkerweb.cachestore":new(use_redis, ctx, pool == nil or pool)
+	return require "bunkerweb.cachestore":new(use_redis == "yes", ctx, pool == nil or pool)
 end
 
 utils.regex_match = function(str, regex, options)

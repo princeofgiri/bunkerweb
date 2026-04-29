@@ -2089,9 +2089,9 @@ def bans():
         except ValueError:
             redis_timeout = 1000.0
 
-        redis_keepalive_pool = db_config.get("REDIS_KEEPALIVE_POOL", "10")
+        redis_keepalive_pool = db_config.get("REDIS_KEEPALIVE_POOL", "1000")
         if not redis_keepalive_pool.isdigit():
-            redis_keepalive_pool = "10"
+            redis_keepalive_pool = "1000"
         redis_keepalive_pool = int(redis_keepalive_pool)
 
         redis_ssl = db_config.get("REDIS_SSL", "no") == "yes"
