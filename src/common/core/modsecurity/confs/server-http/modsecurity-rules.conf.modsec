@@ -52,14 +52,14 @@ FL %{MULTIPART_FILE_LIMIT_EXCEEDED}'"
 SecRule MULTIPART_UNMATCHED_BOUNDARY "@eq 1" \
     "id:'200004',phase:2,t:none,log,deny,msg:'Multipart parser detected a possible unmatched boundary.'"
 
-# enable response body checks
-SecResponseBodyAccess On
+# enable response body checks (DISABLED for performance, can be slow)
+SecResponseBodyAccess Off
 SecResponseBodyMimeType text/plain text/html text/xml application/json
 SecResponseBodyLimit 524288
 SecResponseBodyLimitAction ProcessPartial
 
-# log usefull stuff
-SecAuditEngine {{ MODSECURITY_SEC_AUDIT_ENGINE }}
+# log useful stuff
+SecAuditEngine {{ MODSECURITY_SEC_AUDIT_ENGINE if MODSECURITY_SEC_AUDIT_ENGINE in ["On", "Off", "RelevantOnly"] else "Off" }}
 SecAuditLogParts {{ MODSECURITY_SEC_AUDIT_LOG_PARTS }}
 SecAuditLogType Serial
 SecAuditLog /var/log/bunkerweb/modsec_audit.log
