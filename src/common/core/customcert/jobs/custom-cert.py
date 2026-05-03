@@ -80,19 +80,14 @@ try:
         for first_server in all_domains:
             LOGGER.info(f"Service {first_server} is using custom SSL certificates, checking ...")
 
-            # BunkerWeb multisite variables use the pattern VARIABLE_NAME_suffix
-            # where suffix is the domain name with dots and dashes replaced by underscores
-            suffix = f"_{first_server.replace('.', '_').replace('-', '_')}"
-            
-            use_custom_ssl = getenv(f"USE_CUSTOM_SSL{suffix}", getenv("USE_CUSTOM_SSL", "no"))
-            if use_custom_ssl == "no":
+            if getenv(f"{first_server}_USE_CUSTOM_SSL", getenv("USE_CUSTOM_SSL", "no")) == "no":
                 skipped_servers.append(first_server)
                 continue
 
-            cert_file = getenv(f"CUSTOM_SSL_CERT{suffix}", getenv("CUSTOM_SSL_CERT", ""))
-            key_file = getenv(f"CUSTOM_SSL_KEY{suffix}", getenv("CUSTOM_SSL_KEY", ""))
-            cert_data = getenv(f"CUSTOM_SSL_CERT_DATA{suffix}", getenv("CUSTOM_SSL_CERT_DATA", ""))
-            key_data = getenv(f"CUSTOM_SSL_KEY_DATA{suffix}", getenv("CUSTOM_SSL_KEY_DATA", ""))
+            cert_file = getenv(f"{first_server}_CUSTOM_SSL_CERT", getenv("CUSTOM_SSL_CERT", ""))
+            key_file = getenv(f"{first_server}_CUSTOM_SSL_KEY", getenv("CUSTOM_SSL_KEY", ""))
+            cert_data = getenv(f"{first_server}_CUSTOM_SSL_CERT_DATA", getenv("CUSTOM_SSL_CERT_DATA", ""))
+            key_data = getenv(f"{first_server}_CUSTOM_SSL_KEY_DATA", getenv("CUSTOM_SSL_KEY_DATA", ""))
 
             if (cert_file or cert_data) and (key_file or key_data):
                 if cert_file:
