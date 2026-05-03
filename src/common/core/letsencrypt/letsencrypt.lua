@@ -41,7 +41,7 @@ function letsencrypt:set()
 	return self:ret(true, "set https_configured to " .. https_configured)
 end
 
-function letsencrypt:init_worker()
+function letsencrypt:init()
 	local ret_ok, ret_err = true, "success"
 	if has_variable("AUTO_LETS_ENCRYPT", "yes") then
 		local multisite, err = get_variable("MULTISITE", false)
@@ -61,13 +61,13 @@ function letsencrypt:init_worker()
 						"/var/cache/bunkerweb/letsencrypt/etc/live/" .. server_name .. "/privkey.pem",
 					})
 					if not check then
-						self.logger:log(ERR, "error while reading files : " .. data)
+						self.logger:log(ngx.ERR, "error while reading files : " .. data)
 						ret_ok = false
 						ret_err = "error reading files"
 					else
-						check, err = self:load_data(data, multisite_vars["SERVER_NAME"])
+						check, err = self:load_data(data, multisite_vars["SERVER_NAME"] or server_name)
 						if not check then
-							self.logger:log(ERR, "error while loading data : " .. err)
+							self.logger:log(ngx.ERR, "error while loading data : " .. err)
 							ret_ok = false
 							ret_err = "error loading data"
 						end
@@ -85,13 +85,13 @@ function letsencrypt:init_worker()
 				"/var/cache/bunkerweb/letsencrypt/etc/live/" .. server_name:match("%S+") .. "/privkey.pem",
 			})
 			if not check then
-				self.logger:log(ERR, "error while reading files : " .. data)
+				self.logger:log(ngx.ERR, "error while reading files : " .. data)
 				ret_ok = false
 				ret_err = "error reading files"
 			else
 				check, err = self:load_data(data, server_name)
 				if not check then
-					self.logger:log(ERR, "error while loading data : " .. err)
+					self.logger:log(ngx.ERR, "error while loading data : " .. err)
 					ret_ok = false
 					ret_err = "error loading data"
 				end
@@ -109,9 +109,9 @@ function letsencrypt:ssl_certificate()
 		return self:ret(false, "can't get server_name : " .. err)
 	end
 	local data
-	data, err = self.datastore:get("plugin_letsencrypt_" .. server_name, true)
+	data, err = self.internalstore:get("plugin_letsencrypt_" .. server_name, true)
 	if not data and err ~= "not found" then
-		return self:ret(false, "error while getting plugin_letsencrypt_" .. server_name .. " from datastore : " .. err)
+		return self:ret(false, "error while getting plugin_letsencrypt_" .. server_name .. " from internalstore : " .. err)
 	elseif data then
 		return self:ret(true, "certificate/key data found", data)
 	end
@@ -134,9 +134,9 @@ function letsencrypt:load_data(data, server_name)
 	for key in server_name:gmatch("%S+") do
 		local cache_key = "plugin_letsencrypt_" .. key
 		local ok
-		ok, err = self.datastore:set(cache_key, { cert_chain, priv_key }, nil, true)
+		ok, err = self.internalstore:set(cache_key, { cert_chain, priv_key }, nil, true)
 		if not ok then
-			return false, "error while setting data into datastore : " .. err
+			return false, "error while setting data into internalstore : " .. err
 		end
 	end
 	return true

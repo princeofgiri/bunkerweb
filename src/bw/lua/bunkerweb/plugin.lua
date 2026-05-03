@@ -12,6 +12,7 @@ local get_phase = ngx.get_phase
 local get_variable = utils.get_variable
 local get_ctx_obj = utils.get_ctx_obj
 local subsystem = ngx.config.subsystem
+local shared = ngx.shared
 
 function plugin:initialize(id, ctx)
 	-- Store common, values
@@ -43,6 +44,8 @@ function plugin:initialize(id, ctx)
 	self.use_redis = use_redis == "yes"
 	if self.is_request then
 		self.ctx = ctx or ngx.ctx
+		self.internalstore = get_ctx_obj("internalstore", self.ctx)
+			or datastore:new(subsystem == "http" and shared.internalstore or shared.internalstore_stream)
 		self.datastore = get_ctx_obj("datastore", self.ctx)
 		if not self.datastore then
 			self.datastore = datastore:new()
@@ -67,6 +70,7 @@ function plugin:initialize(id, ctx)
 			if self.ctx.bw then self.ctx.bw.cachestore_local = self.cachestore_local end
 		end
 	else
+		self.internalstore = datastore:new(subsystem == "http" and shared.internalstore or shared.internalstore_stream)
 		self.datastore = datastore:new()
 		self.cachestore = cachestore:new(use_redis == "yes")
 		self.clusterstore = clusterstore:new(false)

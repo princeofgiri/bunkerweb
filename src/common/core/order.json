@@ -5,16 +5,17 @@
     "blacklist",
     "greylist",
     "bunkernet",
-    "limit"
-  ],
-  "init_worker": [
-    "redis",
-    "bunkernet",
-    "dnsbl",
+    "limit",
     "customcert",
     "letsencrypt",
     "selfsigned"
   ],
+  "init_worker": [
+    "redis",
+    "bunkernet",
+    "dnsbl"
+  ],
+  "init_workers": [],
   "set": ["sessions", "whitelist", "letsencrypt", "customcert", "selfsigned"],
   "ssl_certificate": ["customcert", "letsencrypt", "selfsigned"],
   "access": [
@@ -50,6 +51,5 @@
   ],
   "log_stream": ["badbehavior", "bunkernet"],
   "log_default": ["badbehavior", "bunkernet", "errors", "misc", "metrics"],
-  "timer": ["metrics"],
-  "init_workers": []
+  "timer": ["metrics"]
 }
