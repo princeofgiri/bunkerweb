@@ -28,7 +28,7 @@ function customcert:set()
 	return self:ret(true, "set https_configured to " .. https_configured)
 end
 
-function customcert:init()
+function customcert:init_worker()
 	local ret_ok, ret_err = true, "success"
 	if has_variable("USE_CUSTOM_SSL", "yes") then
 		local multisite, err = get_variable("MULTISITE", false)

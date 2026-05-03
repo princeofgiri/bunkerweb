@@ -41,7 +41,7 @@ function letsencrypt:set()
 	return self:ret(true, "set https_configured to " .. https_configured)
 end
 
-function letsencrypt:init()
+function letsencrypt:init_worker()
 	local ret_ok, ret_err = true, "success"
 	if has_variable("AUTO_LETS_ENCRYPT", "yes") then
 		local multisite, err = get_variable("MULTISITE", false)
